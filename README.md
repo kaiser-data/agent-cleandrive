@@ -215,7 +215,9 @@ These shaped the code and the [skill](skills/cleandrive/SKILL.md).
 | Command | What it does |
 |---|---|
 | `scan [--json]` | Rescan, categorize, write `data/latest.json` |
-| `state [--json]` | Current scan and plan, with item ids |
+| `state [--json]` | Current scan and plan, with item ids and project activity |
+| `archives [search] [--json]` | Search recorded project archives |
+| `restore <id\|receipt.json> [--dry-run]` | Verify and restore a project to an absent original path |
 | `serve` | Dashboard at `http://localhost:4499` |
 | `approve <id…> [--action=rm\|clean\|archive\|archive+rm]` | Approve items |
 | `skip <id…>` · `review <id…>` | Skip items · mark reviewed (unlocks rm for `appdata`/`models`) |
@@ -234,8 +236,8 @@ These shaped the code and the [skill](skills/cleandrive/SKILL.md).
 2. Set `remote.host`, `remote.user`, `remote.path` and, ideally, `remote.uuid` (from `findmnt -n -o UUID -T <path>`) in `config.json`, or in the dashboard's remote card.
 3. Run `cleandrive remote-test`. It must report the drive as mounted.
 
-Archives keep each item's path relative to your home folder, so the remote mirrors your Mac's
-layout and restores are obvious.
+New project archives use unique version directories. Their receipts retain the original Mac path
+and restore instructions; use `cleandrive archives` to find them.
 
 ---
 
@@ -272,3 +274,82 @@ MIT licensed · built by [Martin Kaiser](https://github.com/kaiser-data) with [C
 **Clean without fear.**
 
 </div>
+
+### Project activity and discoverable archives
+
+A scan now discovers projects inside grouping folders, stopping at project markers
+such as `.git`, `package.json`, and `pyproject.toml`. `projectDepth` defaults to 3.
+Loose files remain visible as a grouping folder's remaining content; grouping
+folders themselves cannot be approved for cleanup. Project sizes exclude separately
+listed dependencies, while archive space checks use the full project size.
+
+Activity evidence includes meaningful source edits, Git commits, dirty/untracked
+work, and Spotlight last-opened information when available. Generated directories
+such as `node_modules`, `.venv`, `.git`, and build output do not establish activity.
+They are still included in an archive. Missing Spotlight metadata is shown as
+unavailable; failed source/Git inspection yields **unknown**, never inactive.
+Scans inspect at most 100,000 entries per project and default to a 15-second
+inspection budget (`evidenceTimeoutSec`). These are observations, not proof that a
+project is unused.
+
+Defaults are **recent (<30 days)**, **review (30–89 days)**, and **archive candidate
+(90+ days)**. An explicit existing `staleDays` overrides the archive threshold.
+Dirty/untracked work and unclassified folders need manual review. `cleandrive pin
+<project>` keeps the project local; unpin explicitly before approving removal.
+Pinning a descendant also prevents removal of its ancestor.
+
+Every new project archive has a unique directory on the configured remote:
+`<remote.path>/archives/<id>/payload`. Earlier versions are never overwritten.
+The catalog is stored in `data/archives/` under cleandrive's config/data directory;
+the remote version contains its own `receipt.json`. An archive-and-remove action
+also leaves `<project>.cleandrive-archive.json` beside the former project location.
+Receipts preserve the original path, exact remote location, content hash,
+verification date, and restore instructions.
+
+```bash
+cleandrive archives                     # list project archives
+cleandrive archives hackathon --json    # search for a project
+cleandrive restore <archive-id> --dry-run
+cleandrive restore <archive-id>
+# If the local catalog was lost, use the sibling or remote receipt:
+cleandrive restore /path/project.cleandrive-archive.json
+```
+
+Restore downloads into a temporary sibling, checks the remote contents and receipt
+hash, and publishes only to an absent original path. An existing destination,
+including an empty directory or dangling symlink, is refused. The original parent
+must exist. Failed staging remains available at the path printed in the error.
+Restoring never deletes the remote version. These receipts are explicit recovery
+instructions, not Finder placeholders that download automatically. Old archives
+without receipts remain on the remote but are not inferred into the new catalog.
+
+Keep a project quiescent during archive-and-remove: close its editors, development
+servers, and other processes. Open-file checks, source fingerprints, drive identity,
+checksums, and successful receipt writes gate local removal. These checks are not
+an atomic filesystem snapshot. External/absolute symlinks require review and are
+refused; a linked Git worktree cannot be removed because its external metadata is
+not self-contained. Remote storage is expected to be Linux, including `sync -f`
+for flushing receipt and payload writes before local removal.
+
+An interrupted process may leave `data/archives.lock`. Check that its recorded PID
+is no longer running and review the archive receipts before removing the stale
+lock. `removal-interrupted` or `removal-failed` means inspect both copies; do not
+assume the remaining local directory is complete.
+
+### Archive storage versus backup
+
+**Transfer verified** means the archive matched when copied. **Independent backup:
+unknown** means cleandrive has not verified a second copy on another storage device.
+A second directory on rookstorage is not an independent backup. The dashboard and
+CLI keep these facts separate; they do not claim that an old archive is currently
+healthy without another verification.
+
+Recommended workflow: back up active Mac work with versioned snapshots; copy a
+finished project to rookstorage with `archive`; back up rookstorage to a separate
+physical disk or offsite destination and test recovery; only then approve local
+removal. Each new `archive+rm` makes another version, so ensure your independent
+backup covers the same contents before removal. This release does not enforce
+that second-copy policy or schedule backups. Keep the catalog, receipts, and
+configuration in your independent backup as well. A reasonable starting retention
+policy is 7 daily, 4 weekly, and 12 monthly snapshots, with monthly integrity checks
+and test restores.

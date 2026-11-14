@@ -91,3 +91,22 @@ the file is unchanged since hashing. Never offload files the user hasn't named o
 Finish with `df -h /System/Volumes/Data`, check the audit log
 (`~/.config/cleandrive/data/actions.log`, filter today's date for `"ok":false`) and
 report freed space and anything that failed.
+
+## Project activity and archive recovery
+
+- Inspect `scan.items[].activity` and the reason before recommending a project.
+  Recent, review, unknown, pinned, and archive-candidate are distinct states.
+  Missing evidence is not proof of inactivity; dirty Git work requires review.
+- Scan grouping folders recursively; choose individual projects, not grouping
+  entries. Age excludes generated content, but archives include it.
+- Use `cleandrive pin <project>` for keep-local intent; pins block removal of
+  both that project and an ancestor containing it.
+- Use `cleandrive archives [search] --json` to locate stored project versions.
+  Restore with `cleandrive restore <id|receipt.json> --dry-run`, then `restore`.
+  Restoration is explicit, refuses existing destinations, and verifies contents.
+- Project receipts are distinct from `.cloud` media receipts. Keep both in backups.
+- Transfer verification is not independent backup. Report backup status as unknown
+  unless another system supplies verified evidence; this release does not certify
+  a second copy. Do not describe a remote-only file as redundantly backed up.
+- Keep projects quiescent for archive-and-remove. Do not bypass open-file checks,
+  receipt conflicts, external-symlink/worktree refusals, or archive locks.

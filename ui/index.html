@@ -162,9 +162,20 @@
       <button id="rTest">Test connection</button>
       <span id="rStatus" class="risk" style="font-size:12px"></span>
     </div>
-    <div class="hint">Archives are rsync'd preserving the path relative to your home folder, then checksum-verified. Local copies are only removed with the “archive + remove local” action, and only after verification succeeds.</div>
+    <div class="hint">Project archives get a unique version directory and a receipt recording the original path, then are checksum-verified. Local copies are only removed with the “archive + remove local” action, and only after verification succeeds.</div>
   </div>
 </div>
+
+<section class="card" aria-labelledby="archiveHeading">
+  <h2 id="archiveHeading">Project archives on your remote drive</h2>
+  <label for="archiveSearch">Find a project</label>
+  <input id="archiveSearch" type="search" placeholder="Name, original path, or archive ID" style="width:min(100%,420px)">
+  <p class="hint">Transfer verification confirms the stored contents. Independent backup status is unknown. Restore commands recover a project only when its original path is absent.</p>
+  <div style="overflow-x:auto"><table>
+    <thead><tr><th>Project and location</th><th>Size</th><th>State</th><th>Restore</th></tr></thead>
+    <tbody id="archiveRows"></tbody>
+  </table></div>
+</section>
 
 <section class="card">
   <h2>Offload to the remote drive <span class="note" style="text-transform:none;letter-spacing:0;font-weight:400">— like iCloud: a verified copy goes to your remote drive, a small <code>.cloud</code> placeholder stays here</span></h2>
@@ -211,6 +222,8 @@ const ACTIONS = {
 // review-only categories where rm unlocks after "Mark reviewed"; apps stay manual
 const REVIEW_RM = ['appdata', 'models'];
 function actionsFor(it) {
+  if (it.kind === 'group') return [];
+  if (it.activity?.band === 'pinned') return ['keep', 'archive'];
   if (it.protected) return [];
   const base = ACTIONS[it.category] || [];
   if (base.length) return base;
@@ -366,7 +379,7 @@ function render() {
     const tr = document.createElement('tr');
     const shortPath = it.path.replace(/^\/Users\/[^/]+/, '~');
     tr.innerHTML =
-      '<td><div class="path">' + esc(shortPath) + '</div><div class="note">' + esc(it.note || '') + '</div></td>'
+      '<td><div class="path">' + esc(shortPath) + '</div><div class="note">' + esc(it.note || '') + '</div>' + (it.activity ? '<details><summary>Activity evidence</summary><div class="note">' + esc('Source edit: ' + (it.activity.newestSource ? new Date(it.activity.newestSource).toLocaleString() : 'unknown') + '; opened: ' + (it.activity.lastOpened ? new Date(it.activity.lastOpened).toLocaleString() : 'unknown') + '; Git: ' + (it.activity.git ? (it.activity.git.dirty === null ? 'unknown' : it.activity.git.dirty ? 'uncommitted work' : 'clean') : 'not detected') + '; inspection: ' + (it.activity.complete ? 'complete' : 'incomplete')) + '</div></details>' : '') + '</td>'
       + '<td class="num">' + gb(it.kb) + '</td>'
       + '<td><span class="risk ' + CAT[it.category].risk + '">' + (it.protected ? '🔒 protected' : RISK_LABEL[CAT[it.category].risk]) + '</span></td>'
       + '<td>' + (opts.length ? '<select>' + opts.map((o) => '<option' + (o === act ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>' : '<span class="note">' + esc(it.suggest) + '</span>') + '</td>'
@@ -396,8 +409,20 @@ function render() {
   if (visible.length > 80) rows.insertAdjacentHTML('beforeend', '<tr><td colspan="6" class="note" style="padding:10px 8px">… ' + (visible.length - 80) + ' smaller items not shown (see CLI: cleandrive state)</td></tr>');
 }
 
+function renderArchives() {
+  const query = $('archiveSearch').value.toLowerCase();
+  const records = (S.archives || []).filter(r => [r.id, r.originalPath, r.remotePath, r.label].join(' ').toLowerCase().includes(query));
+  $('archiveRows').innerHTML = records.map(r => '<tr><td><div class="path">' + esc(r.originalPath) + '</div><div class="note">'
+    + esc(r.remote.host + ':' + r.remotePath) + '</div><div class="note">Transfer verified ' + esc(r.verification.checkedAt)
+    + ' · Independent backup: unknown</div></td><td class="num">' + gb(r.bytes / 1024) + '</td><td>' + esc(r.state)
+    + '</td><td><code>' + esc('cleandrive restore ' + r.id) + '</code></td></tr>').join('')
+    || '<tr><td colspan="4">No matching project archives. Earlier archives without receipts are not included.</td></tr>';
+}
+$('archiveSearch').oninput = renderArchives;
+
 async function refresh() {
   const st = await api('/api/state');
+  S.archives = st.archives || []; renderArchives();
   S.scan = st.scan; S.plan = st.plan || { items: {} }; S.disk = st.disk; S.executing = st.executing;
   const cfgR = st.config?.remote || {};
   if (document.activeElement?.tagName !== 'INPUT') {

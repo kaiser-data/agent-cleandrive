@@ -2,6 +2,7 @@
 // cleandrive — scan disk, plan cleanup, clean caches, archive to remote over SSH/Tailscale.
 // This CLI is also the Claude Code connector: every command supports --json where useful.
 import path from 'node:path';
+import { listArchives, restoreArchive } from '../lib/archives.js';
 import { DATA_DIR, readJson, fmtGB, loadConfig } from '../lib/util.js';
 import { runScan, CATEGORIES } from '../lib/scan.js';
 import { serve } from '../lib/server.js';
@@ -48,12 +49,36 @@ function printState() {
     for (const i of items.slice(0, 15)) {
       const st = plan.items[i.id]?.status || '·';
       console.log(`  [${st.padEnd(8)}] ${i.id}  ${fmtGB(i.kb).padStart(8)}  ${i.suggest.padEnd(10)} ${i.path.replace(process.env.HOME, '~')}`);
+      if (i.activity) console.log(`    ${i.note}`);
     }
     if (items.length > 15) console.log(`  … ${items.length - 15} more`);
   }
 }
 
 switch (cmd) {
+  case 'archives': {
+    const records = listArchives(positional().join(' '));
+    if (flag('--json')) console.log(JSON.stringify(records, null, 2));
+    else {
+      console.log(`${records.length} project archive(s); independent backup status is unknown`);
+      for (const r of records) {
+        console.log(`${r.id}  ${r.state}  ${fmtGB(r.bytes / 1024)}  ${r.originalPath}`);
+        console.log(`  ${r.remote.host}:${r.remotePath}`);
+        console.log(`  transfer ${r.verification.status} ${r.verification.checkedAt}; restore: cleandrive restore ${r.id}`);
+      }
+    }
+    break;
+  }
+  case 'restore': {
+    const [ref] = positional();
+    if (!ref) { console.error('usage: cleandrive restore <archive-id|receipt.json> [--dry-run]'); process.exitCode = 2; break; }
+    try {
+      const result = await restoreArchive(ref, { dryRun: flag('--dry-run'), onData: out });
+      console.log(result.output);
+    } catch (e) { console.error(e.message); process.exitCode = 1; }
+    break;
+  }
+
   case 'scan': {
     console.error('scanning…');
     const scan = await runScan((s) => console.error('  ' + s));
@@ -108,8 +133,10 @@ switch (cmd) {
       try {
         const r = await executeItem(item, { onData: (d) => process.stderr.write(d) });
         console.log(r.ok ? '  ✓ done' : `  ✗ failed: ${r.output.split('\n').pop()}`);
+        if (!r.ok) process.exitCode = 1;
       } catch (e) {
         console.log(`  ✗ refused: ${e.message}`);
+        process.exitCode = 1;
       }
     }
     break;
@@ -118,7 +145,7 @@ switch (cmd) {
     const items = approvedItems().filter((i) => (i.plannedAction || '').startsWith('archive'));
     for (const item of items) {
       console.log(`dry-run: ${item.path}`);
-      const r = await archive(item, { dryRun: true, onData: (d) => process.stderr.write(d) });
+      const r = await archive(item, { dryRun: true, removeLocal: item.plannedAction === 'archive+rm', onData: (d) => process.stderr.write(d) });
       console.log(r.ok ? '  ✓ ok' : `  ✗ ${r.output}`);
     }
     break;
@@ -181,6 +208,8 @@ switch (cmd) {
 
 usage:
   cleandrive scan [--json]          scan disk, categorize, write data/latest.json
+  cleandrive archives [search] [--json]  search verified project archive records
+  cleandrive restore <id|receipt.json> [--dry-run]  restore a project without overwriting
   cleandrive state [--json]         show latest scan + plan status
   cleandrive serve                  start dashboard on http://localhost:${loadConfig().port || 4499}
   cleandrive approve <id…> [--action=rm|clean|archive|archive+rm]

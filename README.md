@@ -2,6 +2,8 @@
 
 # 🧹 agent-cleandrive
 
+<img src="media/illustration.jpg" width="420" alt="A small robot sorts the clutter spilling out of a laptop into labelled crates (caches, cables, boxes, containers) while a cart carries a crate along a dashed path to a home server">
+
 ### The disk cleaner your AI agent can't misuse.
 
 **Your agent proposes the cleanup, you approve it, and the tool enforces the rules: a project can never be deleted, only archived and verified.**

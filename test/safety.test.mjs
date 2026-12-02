@@ -285,3 +285,66 @@ test('node:sqlite is optional: only catalog.js imports it, and only lazily', asy
     assert.doesNotMatch(src, /^import[^;]*catalog\.js/m, `${f} must not statically import the catalog`);
   }
 });
+
+test('offload lsof check fails closed: an lsof error never counts as "not open"', async () => {
+  const f = h('lsof-probe.bin'); writeFileSync(f, 'x');
+  const r = (res) => async () => res;
+  assert.equal(await O.inUse(f, r({ code: 1, out: '', err: '' })), false);
+  assert.equal(await O.inUse(f, r({ code: 0, out: '123\n', err: '' })), true);
+  await assert.rejects(O.inUse(f, r({ code: 1, out: '', err: 'lsof: WARNING: can\'t stat()' })), /lsof/);
+  await assert.rejects(O.inUse(f, r({ code: -1, out: '', err: 'timed out' })), /lsof/);
+  await assert.rejects(O.inUse(f, r({ code: 0, out: '', err: '' })), /lsof/);
+});
+
+test('offload re-checks the file live before unlink: change, pin, or open file keeps it', async () => {
+  const { lstatSync, appendFileSync, utimesSync } = await import('node:fs');
+  const free = async () => ({ code: 1, out: '', err: '' });
+  const f = h('Movies', 'fresh.mov'); mkdirSync(path.dirname(f), { recursive: true }); writeFileSync(f, 'payload');
+  const st = lstatSync(f), sha = await O.sha256File(f);
+  assert.equal(await O.freshnessRefusal(f, st, sha, { runner: free }), null);
+  assert.match(await O.freshnessRefusal(f, st, sha, { runner: async () => ({ code: 0, out: '9\n', err: '' }) }), /opened/);
+  // same size and mtime, different content → only the re-hash catches it
+  writeFileSync(f, 'PAYLOAD'); utimesSync(f, st.atime, st.mtime);
+  const st2 = lstatSync(f);
+  assert.match(await O.freshnessRefusal(f, st2, sha, { runner: free }), /changed/);
+  appendFileSync(f, 'more');
+  assert.match(await O.freshnessRefusal(f, st2, sha, { runner: free }), /changed/);
+  const st3 = lstatSync(f), sha3 = await O.sha256File(f);
+  O.setPin(f, true);
+  try { assert.match(await O.freshnessRefusal(f, st3, sha3, { runner: free }), /pinned/); } finally { O.setPin(f, false); }
+  assert.equal(existsSync(f), true);
+});
+
+test('offload never overwrites an existing .cloud stub; fetch never overwrites a file', async () => {
+  const { readFileSync } = await import('node:fs');
+  const f = h('Movies', 'stubbed.mov'); mkdirSync(path.dirname(f), { recursive: true });
+  writeFileSync(f + '.cloud', 'user content');
+  assert.throws(() => O.writeStub(f, { size: 1, sha256: 'a'.repeat(64), mtimeMs: 0 }, { remote: { host: 'h', path: '/x' } }), /already exists/);
+  assert.equal(readFileSync(f + '.cloud', 'utf8'), 'user content');
+  const tmp = h('Movies', '.dl.tmp'); writeFileSync(tmp, 'downloaded'); writeFileSync(f, 'created meanwhile');
+  assert.throws(() => O.placeExclusive(tmp, f, 'target'), /already exists/);
+  assert.equal(readFileSync(f, 'utf8'), 'created meanwhile');
+  assert.equal(existsSync(tmp), true);
+});
+
+test('fetch refuses a stub whose folder resolves outside $HOME (symlinked parent)', async () => {
+  const outside = realpathSync(mkdtempSync(path.join(tmpdir(), 'cleandrive-outside-')));
+  try {
+    writeFileSync(path.join(outside, 'v.mov.cloud'), JSON.stringify({ cleandrive: 'offload-stub', sha256: 'b'.repeat(64), size: 1 }));
+    symlinkSync(outside, h('linked-out'));
+    const [r] = await O.fetchPaths([h('linked-out', 'v.mov.cloud')], { dryRun: true });
+    assert.equal(r.ok, false); assert.match(r.error, /resolves outside/);
+    assert.equal(existsSync(path.join(outside, 'v.mov')), false);
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+});
+
+test('offload lock is exclusive: only a provably dead holder is cleared', async () => {
+  const U = await import('../lib/util.js');
+  const file = path.join(U.DATA_DIR, 'offload.lock');
+  O.acquireLock(); assert.throws(() => O.acquireLock(), /active/); O.releaseLock();
+  assert.equal(existsSync(file), false);
+  writeFileSync(file, JSON.stringify({ pid: 999999 })); O.acquireLock(); O.releaseLock(); // dead pid
+  writeFileSync(file, JSON.stringify({ pid: 1 })); assert.throws(() => O.acquireLock(), /active/); // EPERM = alive
+  writeFileSync(file, 'garbage'); assert.throws(() => O.acquireLock(), /active/);
+  rmSync(file);
+});

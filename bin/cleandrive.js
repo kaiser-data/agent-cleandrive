@@ -3,7 +3,7 @@
 // This CLI is also the Claude Code connector: every command supports --json where useful.
 import path from 'node:path';
 import { listArchives, restoreArchive } from '../lib/archives.js';
-import { DATA_DIR, readJson, fmtGB, loadConfig } from '../lib/util.js';
+import { DATA_DIR, readJson, fmtGB, loadConfig, loadCatalog } from '../lib/util.js';
 import { runScan, CATEGORIES } from '../lib/scan.js';
 import { serve } from '../lib/server.js';
 import { loadPlan, setPlanItem, approvedItems, executeItem, testRemote, archive, actionRefusal, scanItem } from '../lib/actions.js';
@@ -203,6 +203,52 @@ switch (cmd) {
     process.exit(r.ok ? 0 : 1);
     break;
   }
+  case 'catalog': {
+    // node:sqlite needs Node >= 22.13; the rest of the CLI must keep working without it.
+    const C = await loadCatalog();
+    if (!C) { console.error(`catalog needs Node >= 22.13 (node:sqlite); this is Node ${process.versions.node}`); process.exit(1); }
+    const { all: catalogAll, search: catalogSearch, stats: catalogStats, sync: catalogSync, syncRemote: catalogSyncRemote, closeDb } = C;
+    const sub = positional()[0];
+    if (sub === 'sync') {
+      const local = catalogSync({ onData: out });
+      if (flag('--remote')) {
+        const remote = await catalogSyncRemote({ onData: out });
+        console.log(`sync done: ${local.added + remote.added} added, ${local.updated} updated`);
+      } else {
+        console.log(`sync done: ${local.added} added, ${local.updated} updated`);
+      }
+    } else if (sub === 'stats') {
+      const s = catalogStats();
+      if (flag('--json')) { console.log(JSON.stringify(s, null, 2)); break; }
+      console.log(`catalog: ${s.total.n} items, ${fmtGB(s.total.bytes / 1024)} total`);
+      console.log(`\nby type:`);
+      for (const r of s.byType) console.log(`  ${r.type.padEnd(10)} ${String(r.n).padStart(4)} items  ${fmtGB(r.bytes / 1024).padStart(8)}`);
+      console.log(`\nby state:`);
+      for (const r of s.byState) console.log(`  ${r.state.padEnd(18)} ${String(r.n).padStart(4)} items  ${fmtGB(r.bytes / 1024).padStart(8)}`);
+      console.log(`\non remote: ${s.onRemote.n} items, ${fmtGB(s.onRemote.bytes / 1024)}`);
+    } else {
+      const query = positional().join(' ');
+      const items = query ? catalogSearch(query) : catalogAll(
+        Object.fromEntries([['type', '--type'], ['state', '--state']].map(
+          ([k, f]) => [k, (args.find((a) => a.startsWith(f + '=')) || '').split('=')[1] || '']
+        ).filter(([, v]) => v))
+      );
+      if (flag('--json')) { console.log(JSON.stringify(items, null, 2)); break; }
+      if (!items.length) { console.log('catalog empty — run: cleandrive catalog sync'); break; }
+      if (flag('--compact')) {
+        for (const it of items) console.log(`${it.local_path.replace(process.env.HOME, '~')}\t${fmtGB(it.size_bytes / 1024)}\t${it.state}\t${it.type}`);
+      } else {
+        console.log(`${items.length} item(s) on the remote drive:\n`);
+        for (const it of items) {
+          const lp = it.local_path.replace(process.env.HOME, '~');
+          console.log(`  [${it.type.padEnd(7)}] ${it.state.padEnd(18)} ${fmtGB(it.size_bytes / 1024).padStart(8)}  ${lp}`);
+          console.log(`           ${it.remote_host}:${it.remote_path}`);
+        }
+      }
+    }
+    closeDb();
+    break;
+  }
   default:
     console.log(`cleandrive — disk cleanup planner & executor
 
@@ -225,5 +271,10 @@ offload (iCloud-style switch to the remote drive, see docs/offload-strategy.md):
   cleandrive offloaded [--json]                           what is offloaded / back local
   cleandrive offload-candidates [--min=200] [--days=30] [--all-types] [--no-dupes] [--json]
   cleandrive offload-verify                               re-hash remote copies (scrub)
-  cleandrive pin|unpin <path…>                            keep local / never propose`);
+  cleandrive pin|unpin <path…>                            keep local / never propose
+
+catalog (SQLite index of everything on the remote drive; Node >= 22.13):
+  cleandrive catalog [search] [--type=offload|archive] [--state=…] [--json]
+  cleandrive catalog sync [--remote]      rebuild from local JSON + optionally pull remote manifest
+  cleandrive catalog stats [--json]       summary: items by type, state, total size`);
 }

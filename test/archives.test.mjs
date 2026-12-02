@@ -65,7 +65,7 @@ test('real rsync roundtrip preserves nested files, executable mode and internal 
   if(cmd==='lsof')return {code:1,out:'',err:''};
   if(cmd==='ssh')return U.run('sh',['-c',args.at(-1).replace(/ && sync -f -- .*$/, '').replace(/\/archive(?=\/|')/g,remote)],opts);
   if(cmd==='rsync') {
-   const filtered=[];for(let i=0;i<args.length;i++){if(args[i]==='-e'){i++;continue;}filtered.push(args[i].startsWith("test@test-host:'")?args[i].slice("test@test-host:'".length,-1).replace('/archive',remote):args[i]);}
+   const filtered=[];for(let i=0;i<args.length;i++){if(args[i]==='-e'){i++;continue;}filtered.push(args[i].startsWith('test@test-host:')?args[i].slice('test@test-host:'.length).replace('/archive',remote):args[i]);}
    return U.run(cmd,filtered,opts);
   }
   throw Error(cmd);
@@ -75,6 +75,13 @@ test('real rsync roundtrip preserves nested files, executable mode and internal 
  assert.ok(fs.existsSync(path.join(remote,'archives',result.receipt.id,'receipt.json')));
  const restored=await A.restoreArchive(it.path+A.RECEIPT_EXT,deps);assert.equal(restored.ok,true);
  assert.equal(fs.readlinkSync(path.join(it.path,'runner')),'nested/run.sh');assert.ok(fs.statSync(path.join(it.path,'nested','run.sh')).mode & 0o100);
+});
+test('rsync remote path is passed protected and unquoted (no literal quotes on the remote)',async()=>{
+ const it=project('rsync-args'),seen=[],deps=fake();const runner=deps.runner;
+ deps.runner=(cmd,args,o)=>{if(cmd==='rsync')seen.push(args);return runner(cmd,args,o);};
+ assert.equal((await A.archiveProject(it,deps)).ok,true);assert.ok(seen.length>=2);
+ for(const args of seen){assert.ok(args.includes('-s'),'rsync must use --protect-args');const remoteArg=args.at(-1);
+  assert.match(remoteArg,/^[^:]+:\/[^']+\/payload\/$/,'remote path must be a plain absolute path: '+remoteArg);}
 });
 test('failed mount, unsafe symlink ancestors and concurrent lock never remove a source',async()=>{
  const it=project('mount-failure');assert.equal((await A.archiveProject(it,{...fake(),checkDrive:async()=>({ok:false,msg:'drive missing'}),removeLocal:true})).ok,false);assert.ok(fs.existsSync(it.path));

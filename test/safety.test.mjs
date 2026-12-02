@@ -186,3 +186,95 @@ test('CLI: approve refuses a forged project rm, and dry-run never promises a ref
   assert.match(out, /would clean: ~\/\.npm/);
   assert.doesNotMatch(out, /would rm: ~\/code\/old/);
 });
+
+test('failed actions record their reason in actions.log', async () => {
+  const { readFileSync } = await import('node:fs');
+  const d = dir('Library', 'Caches', 'log-reason');
+  const r = await A.executeItem({ ...item(d, 'cache', 'keep'), id: 'logreason' });
+  assert.equal(r.ok, false);
+  const done = readFileSync(path.join(U.DATA_DIR, 'actions.log'), 'utf8').trim().split('\n')
+    .map((l) => JSON.parse(l)).filter((e) => e.id === 'logreason' && e.event === 'done').pop();
+  assert.match(done.error, /no executable action/);
+});
+
+test('archive lock: a dead holder is cleared, a live or unreadable holder still blocks', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const Ar = await import('../lib/archives.js');
+  const lock = path.join(U.DATA_DIR, 'archives.lock');
+  mkdirSync(U.DATA_DIR, { recursive: true });
+  // dead pid: a child that has already exited
+  const deadPid = spawnSync(process.execPath, ['-e', '0']).pid;
+  writeFileSync(lock, JSON.stringify({ pid: deadPid, startedAt: '2026-11-17T00:00:00Z' }));
+  const release = Ar.acquireLock();
+  assert.equal(existsSync(lock), true);
+  release();
+  assert.equal(existsSync(lock), false);
+  // live pid (this process) keeps blocking
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, startedAt: '2026-11-18T00:00:00Z' }));
+  assert.throws(() => Ar.acquireLock(), /locked/);
+  // unreadable / pid-less lock is never auto-cleared
+  writeFileSync(lock, 'busy');
+  assert.throws(() => Ar.acquireLock(), /locked/);
+  rmSync(lock);
+});
+
+test('offload rsync uses --protect-args like the archive transport', () => {
+  const args = O.rsyncArgs({ remote: { host: 'h', path: '/x' }, offload: {} });
+  assert.ok(args.includes('-s'));
+});
+
+test('a scan row relabelled to a deletable category is refused (latest.json is not trusted)', async () => {
+  const proj = dir('code', 'thesis');
+  await assert.rejects(A.executeItem(item(proj, 'cache', 'rm')), /does not match its category/);
+  await assert.rejects(A.executeItem(item(proj, 'node_modules', 'rm')), /not a node_modules directory/);
+  await assert.rejects(A.executeItem({ ...item(proj, 'appdata', 'rm'), reviewed: true }), /app-data/);
+  await assert.rejects(A.executeItem({ ...item(proj, 'models', 'rm'), reviewed: true }), /model store/);
+  await assert.rejects(A.executeItem(item(proj, 'made-up', 'rm')), /unknown category/);
+  assert.equal(existsSync(proj), true);
+  assert.match(A.actionRefusal(item(proj, 'cache', 'rm')), /does not match its category/);
+});
+
+test('a rewritten cleanCmd or an unknown package-cache path is refused', async () => {
+  const npm = dir('.npm');
+  await assert.rejects(A.executeItem({ ...item(npm, 'pkgcache', 'clean'), cleanCmd: `rm -rf ${h('code')}` }), /clean command does not match/);
+  const other = dir('code', 'not-a-cache');
+  await assert.rejects(A.executeItem({ ...item(other, 'pkgcache', 'rm') }), /not a known package cache/);
+  assert.equal(existsSync(other), true);
+  assert.equal(A.actionRefusal({ ...item('~/.npm', 'pkgcache', 'clean'), cleanCmd: 'npm cache clean --force' }), null);
+});
+
+test('only projects can be archived: archive+rm on apps/appdata/caches is refused', async () => {
+  const app = dir('Applications', 'Keep.app');
+  const ad = dir('Library', 'Application Support', 'Chats');
+  await assert.rejects(A.executeItem(item(app, 'apps', 'archive+rm')), /cannot be archived/);
+  await assert.rejects(A.executeItem({ ...item(ad, 'appdata', 'archive+rm'), reviewed: true }), /cannot be archived/);
+  assert.match(A.actionRefusal(item(app, 'apps', 'archive')), /cannot be archived/);
+  assert.equal(existsSync(app), true);
+  assert.equal(existsSync(ad), true);
+});
+
+test('dashboard refuses cross-site, DNS-rebound and token-less API requests', async () => {
+  const S = await import('../lib/server.js');
+  const tok = 'a'.repeat(48);
+  const req = (headers, url = '/api/execute', method = 'POST') => ({ url, method, headers });
+  const ok = { host: '127.0.0.1:4499', 'x-cleandrive-token': tok, 'content-type': 'application/json' };
+  assert.equal(S.requestRefusal(req(ok), 4499, tok), null);
+  assert.equal(S.requestRefusal(req({ ...ok, host: 'localhost:4499', origin: 'http://localhost:4499' }), 4499, tok), null);
+  assert.match(S.requestRefusal(req({ ...ok, host: 'evil.example:4499' }), 4499, tok), /bad host/);
+  assert.match(S.requestRefusal(req({ ...ok, origin: 'https://evil.example' }), 4499, tok), /cross-origin/);
+  assert.match(S.requestRefusal(req({ ...ok, 'x-cleandrive-token': undefined }), 4499, tok), /token/);
+  assert.match(S.requestRefusal(req({ ...ok, 'x-cleandrive-token': 'b'.repeat(48) }), 4499, tok), /token/);
+  assert.match(S.requestRefusal(req({ ...ok, 'content-type': 'text/plain' }), 4499, tok), /content-type/);
+  assert.match(S.requestRefusal(req({ host: 'evil.example:4499' }, '/', 'GET'), 4499, tok), /bad host/, 'page itself is not served to a rebound host');
+  assert.equal(S.requestRefusal(req({ host: '127.0.0.1:4499' }, '/', 'GET'), 4499, tok), null);
+});
+
+test('node:sqlite is optional: only catalog.js imports it, and only lazily', async () => {
+  const { readFileSync, readdirSync } = await import('node:fs');
+  const files = [...readdirSync('lib').map((f) => path.join('lib', f)), 'bin/cleandrive.js'];
+  for (const f of files) {
+    const src = readFileSync(f, 'utf8');
+    if (!f.endsWith('catalog.js')) assert.doesNotMatch(src, /from 'node:sqlite'|import\('node:sqlite'\)/, f);
+    assert.doesNotMatch(src, /^import[^;]*catalog\.js/m, `${f} must not statically import the catalog`);
+  }
+});

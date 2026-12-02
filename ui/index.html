@@ -234,8 +234,11 @@ const $ = (id) => document.getElementById(id);
 const gb = (kb) => { const g = kb/1048576; return g >= 10 ? g.toFixed(0)+' GB' : g >= 1 ? g.toFixed(1)+' GB' : (kb/1024).toFixed(0)+' MB'; };
 const esc = (s) => s.replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 
+// per-run token the server injects into this page; API calls without it are refused
+const TOKEN = document.querySelector('meta[name="cleandrive-token"]')?.content || '';
 async function api(path, body) {
-  const r = await fetch(path, body ? { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) } : undefined);
+  const headers = { 'X-Cleandrive-Token': TOKEN };
+  const r = await fetch(path, body ? { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { headers });
   const j = await r.json();
   // the server refuses approvals the executor would refuse; say why instead of failing silently
   if (!r.ok && j.error) alert('Not approved: ' + j.error);

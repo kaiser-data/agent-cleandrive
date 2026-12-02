@@ -262,7 +262,7 @@ usage:
   cleandrive skip <id…>
   cleandrive review <id…>           mark reviewed (unlocks rm for appdata/models)
   cleandrive execute [--dry-run]    run all approved actions
-  cleandrive offload-dryrun         rsync -n approved archive items to remote
+  cleandrive offload-dryrun         pre-flight approved archive items (drive, room)
   cleandrive remote-test            check SSH reachability of configured remote
 
 offload (iCloud-style switch to the remote drive, see docs/offload-strategy.md):

@@ -76,11 +76,27 @@ test('real rsync roundtrip preserves nested files, executable mode and internal 
  const restored=await A.restoreArchive(it.path+A.RECEIPT_EXT,deps);assert.equal(restored.ok,true);
  assert.equal(fs.readlinkSync(path.join(it.path,'runner')),'nested/run.sh');assert.ok(fs.statSync(path.join(it.path,'nested','run.sh')).mode & 0o100);
 });
-test('rsync remote path is passed protected and unquoted (no literal quotes on the remote)',async()=>{
+test('archive roundtrip works with stock macOS /usr/bin/rsync (openrsync)',{skip:!fs.existsSync('/usr/bin/rsync')},async()=>{
+ const it=project('stock-rsync'),remote=path.join(home,'fake-remote-stock');
+ fs.mkdirSync(path.join(it.path,'nested'));fs.writeFileSync(path.join(it.path,'nested','a.txt'),'x');
+ const runner=async(cmd,args,opts)=>{
+  if(cmd==='lsof')return {code:1,out:'',err:''};
+  if(cmd==='ssh')return U.run('sh',['-c',args.at(-1).replace(/ && sync -f -- .*$/, '').replace(/\/archive(?=\/|')/g,remote)],opts);
+  if(cmd==='rsync') {
+   const filtered=[];for(let i=0;i<args.length;i++){if(args[i]==='-e'){i++;continue;}filtered.push(args[i].startsWith('test@test-host:')?args[i].slice('test@test-host:'.length).replace('/archive',remote):args[i]);}
+   return U.run('/usr/bin/rsync',filtered,opts);
+  }
+  throw Error(cmd);
+ };
+ const result=await A.archiveProject(it,{runner,checkDrive:async()=>({ok:true})});
+ assert.equal(result.ok,true,result.output);
+ assert.equal(fs.readFileSync(path.join(remote,'archives',result.receipt.id,'payload','nested','a.txt'),'utf8'),'x');
+});
+test('rsync remote path is plain and unquoted, without -s (stock macOS openrsync lacks it)',async()=>{
  const it=project('rsync-args'),seen=[],deps=fake();const runner=deps.runner;
  deps.runner=(cmd,args,o)=>{if(cmd==='rsync')seen.push(args);return runner(cmd,args,o);};
  assert.equal((await A.archiveProject(it,deps)).ok,true);assert.ok(seen.length>=2);
- for(const args of seen){assert.ok(args.includes('-s'),'rsync must use --protect-args');const remoteArg=args.at(-1);
+ for(const args of seen){assert.ok(!args.includes('-s'),'openrsync rejects -s');const remoteArg=args.at(-1);
   assert.match(remoteArg,/^[^:]+:\/[^']+\/payload\/$/,'remote path must be a plain absolute path: '+remoteArg);}
 });
 test('failed mount, unsafe symlink ancestors and concurrent lock never remove a source',async()=>{

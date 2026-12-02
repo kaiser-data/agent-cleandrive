@@ -218,9 +218,16 @@ test('archive lock: a dead holder is cleared, a live or unreadable holder still 
   rmSync(lock);
 });
 
-test('offload rsync uses --protect-args like the archive transport', () => {
+test('offload rsync omits -s (stock macOS openrsync rejects it)', () => {
   const args = O.rsyncArgs({ remote: { host: 'h', path: '/x' }, offload: {} });
-  assert.ok(args.includes('-s'));
+  assert.ok(!args.includes('-s'));
+});
+
+test('remote.path with shell-active characters is refused (it reaches the remote shell)', () => {
+  for (const bad of ['/mnt/my drive', "/mnt/it's", '/mnt/$(id)', '/mnt/a;b', '/mnt/`x`', 'relative', '/mnt/../etc', '/mnt/a\nb'])
+    assert.match(A.remotePathRefusal(bad) || '', /remote.path/, bad);
+  for (const ok of ['/media/user/drive/mac-backup', '/srv/backup_1/x-y.z', '/'])
+    assert.equal(A.remotePathRefusal(ok), null, ok);
 });
 
 test('a scan row relabelled to a deletable category is refused (latest.json is not trusted)', async () => {

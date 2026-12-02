@@ -85,7 +85,7 @@ manages disk only; it doesn't touch RAM or running processes.
 |---|---|---|
 | **Claude Code plugin** | `/plugin install cleandrive --marketplace kaiser-data/agent-cleandrive` | `~/.config/cleandrive/` |
 | **npm** | `npm i -g agent-cleandrive` → command `cleandrive` (or `npx agent-cleandrive …`) | `~/.config/cleandrive/` |
-| **git clone** | `git clone https://github.com/kaiser-data/agent-cleandrive && cd cleandrive && cp config.example.json config.json` | the repo (`config.json`, `data/`) |
+| **git clone** | `git clone https://github.com/kaiser-data/agent-cleandrive && cd agent-cleandrive && cp config.example.json config.json` | the repo (`config.json`, `data/`) |
 
 Needs macOS and Node ≥ 20 (Linux support is next on the roadmap). **No dependencies:** pure Node stdlib plus the system's `du`, `rsync`
 and `ssh`. On first run it writes a default `config.json`. Point `projectRoots` at your
@@ -124,7 +124,7 @@ and **[covered by tests](test/safety.test.mjs)** that run against a fake `$HOME`
   entries are ignored.
 - **`rm` is category-gated.** It works only for `pkgcache`, `cache`, `node_modules`, and for
   `appdata`/`models` after an explicit review. A project can leave only via `archive+rm`.
-- **Archive, verify, then delete.** `rsync -aHR` to the remote, then a second `rsync -c` checksum
+- **Archive, verify, then delete.** `rsync -aH` to the remote, then a second `rsync -c` checksum
   pass. The local copy goes only if that pass reports zero content differences.
 - **The drive must really be there.** Before every archive or offload, the tool checks over SSH
   that `remote.path` sits on the expected drive (`remote.uuid`), not on an empty mount point on the
@@ -223,17 +223,18 @@ These shaped the code and the [skill](skills/cleandrive/SKILL.md).
 | `skip <id…>` · `review <id…>` | Skip items · mark reviewed (unlocks rm for `appdata`/`models`) |
 | `execute [--dry-run]` | Run all approved actions |
 | `remote-test` | SSH reachability, drive mounted, free space |
-| `offload-dryrun` | `rsync -n` the approved archive items |
+| `offload-dryrun` | Pre-flight the approved archive items (drive mounted, room) without copying |
 | `offload-candidates [--min=200] [--days=30]` | Big idle media and duplicates (read-only) |
 | `offload <file\|dir…> [--dry-run]` | Verified upload, leaves `<name>.cloud` |
 | `fetch <file\|stub\|dir…> [--dry-run]` | Restore offloaded files, sha256-verified |
 | `offloaded` · `offload-verify` · `pin <path>` | List · re-hash every remote copy · keep a path local |
+| `catalog [search] \| sync \| stats` | SQLite index of archives and offloads (needs Node ≥ 22.13; everything else runs on Node 20) |
 
 ## Remote drive setup
 
 1. Attach a drive to any Linux machine you can SSH into: a Raspberry Pi, a Jetson, a NAS, an old
    laptop. Tailscale makes it reachable from anywhere without opening ports.
-2. Set `remote.host`, `remote.user`, `remote.path` and, ideally, `remote.uuid` (from `findmnt -n -o UUID -T <path>`) in `config.json`, or in the dashboard's remote card.
+2. Set `remote.host`, `remote.user`, `remote.path` and, ideally, `remote.uuid` (from `findmnt -n -o UUID -T <path>`) in `config.json`, or in the dashboard's remote card. `remote.path` may contain only letters, digits and `._/+@%=,-` (no spaces): it is passed to the remote shell unquoted, which keeps the stock macOS `rsync` working.
 3. Run `cleandrive remote-test`. It must report the drive as mounted.
 
 New project archives use unique version directories. Their receipts retain the original Mac path
@@ -258,7 +259,7 @@ test/                 safety-model tests (node:test, fake $HOME)
 ## Development
 
 ```bash
-npm test          # 17 tests, ~0.3 s, never touches your real home folder
+npm test          # 49 tests, ~1 s, never touches your real home folder
 ```
 
 **Roadmap** ([PLAN.md](PLAN.md)): **Linux support** (XDG caches, Docker images, journald, snap revisions) · MCP server for non-CLI agents · item lifecycle and checkbox selection in the dashboard ·
@@ -340,12 +341,12 @@ assume the remaining local directory is complete.
 
 **Transfer verified** means the archive matched when copied. **Independent backup:
 unknown** means cleandrive has not verified a second copy on another storage device.
-A second directory on rookstorage is not an independent backup. The dashboard and
+A second directory on the same remote drive is not an independent backup. The dashboard and
 CLI keep these facts separate; they do not claim that an old archive is currently
 healthy without another verification.
 
 Recommended workflow: back up active Mac work with versioned snapshots; copy a
-finished project to rookstorage with `archive`; back up rookstorage to a separate
+finished project to the remote drive with `archive`; back that drive up to a separate
 physical disk or offsite destination and test recovery; only then approve local
 removal. Each new `archive+rm` makes another version, so ensure your independent
 backup covers the same contents before removal. This release does not enforce
